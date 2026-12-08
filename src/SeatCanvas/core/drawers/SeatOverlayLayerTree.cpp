@@ -56,6 +56,7 @@ void SeatOverlayLayerTree::setBaseMapLayer(std::shared_ptr<kk::layer::BaseMapRoo
         _root->removeFromParent();
         _root = nullptr;
     }
+    _hasLineBoxRect = false;
     _rebuildAreaCacheImage = true;
 
     _baseMapSize = baseMapSize;
@@ -127,7 +128,7 @@ void SeatOverlayLayerTree::invalidateAreaCacheImage() {
 
 bool SeatOverlayLayerTree::hasContentChanged() const {
     if (_root == nullptr) {
-        return true;
+        return _baseMapLayer != nullptr;
     }
     return _displayList.hasContentChanged();
 }
@@ -154,6 +155,7 @@ void SeatOverlayLayerTree::prepare(tgfx::Canvas *canvas, const kk::renderer::Sea
             _lineBox->removeFromParent();
             _lineBox = nullptr;
         }
+        _hasLineBoxRect = false;
 
         if (_imageLayer) {
             _imageLayer->removeFromParent();
@@ -223,6 +225,12 @@ void SeatOverlayLayerTree::updateLineBox(const kk::renderer::SeatCanvasCoreRende
     }
 
     auto mapRect = tgfx::Rect::MakeXYWH(rectX, rectY, rectWidth, rectHeight);
+    if (_hasLineBoxRect && _lastLineBoxRect == mapRect) {
+        return;
+    }
+    _lastLineBoxRect = mapRect;
+    _hasLineBoxRect = true;
+
     tgfx::Path rectPath{};
     rectPath.addRect(mapRect);
     _lineBox->setPath(rectPath);

@@ -358,6 +358,11 @@ class SeatCanvasCoreRenderer : public ViewportControllerCallback {
     float _seatSize = {36.0f};
     size_t _renderedSeatZoneCount = {0};
     size_t _renderedSeatCount = {0};
+    bool _seatInstancesCacheValid = {false};
+    tgfx::Rect _lastSeatVisibleRect = {tgfx::Rect::MakeEmpty()};
+    float _lastSeatCacheSize = {0.0f};
+    uint64_t _lastSeatDataVersion = {0};
+    const kk::BaseMapConfig *_lastSeatBaseMapConfig = {nullptr};
 };
 };  // namespace kk::renderer
 

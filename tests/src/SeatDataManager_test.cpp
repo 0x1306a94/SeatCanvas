@@ -1,5 +1,6 @@
 #include "core/renderer/SeatDataManager.hpp"
 
+#include <cstring>
 #include <gtest/gtest.h>
 
 using namespace kk;
@@ -149,4 +150,46 @@ TEST_F(SeatDataManagerTest, UpdateSelectedSeatIds) {
 
 TEST_F(SeatDataManagerTest, UpdateSelectedSeatIdsSkipsEmpty) {
     EXPECT_TRUE(manager->updateSelectedSeatIds({"valid", ""}, {}));
+}
+
+TEST_F(SeatDataManagerTest, ReplaceZoneUpdatesTotalSeatCount) {
+    manager->setSeatData("z1", {SeatData{"S1", 0.f, 0.f}, SeatData{"S2", 10.f, 0.f}, SeatData{"S3", 20.f, 0.f}});
+    manager->setSeatData("z2", {SeatData{"S4", 0.f, 0.f}});
+    EXPECT_EQ(manager->getTotalSeatCount(), 4u);
+
+    manager->setSeatData("z1", {SeatData{"S5", 0.f, 0.f}});
+    EXPECT_EQ(manager->getZoneCount(), 2u);
+    EXPECT_EQ(manager->getTotalSeatCount(), 2u);
+}
+
+TEST_F(SeatDataManagerTest, DataVersionIncrementsOnMutations) {
+    const uint64_t v0 = manager->getDataVersion();
+    EXPECT_TRUE(manager->setSeatData("z1", {SeatData{"S1", 0.f, 0.f}}));
+    const uint64_t v1 = manager->getDataVersion();
+    EXPECT_GT(v1, v0);
+
+    uint32_t status = 1;
+    EXPECT_TRUE(manager->updateSeatStatusesForZone("z1", &status, 1));
+    const uint64_t v2 = manager->getDataVersion();
+    EXPECT_GT(v2, v1);
+
+    manager->setSelectedSeatIds({"S1"});
+    const uint64_t v3 = manager->getDataVersion();
+    EXPECT_GT(v3, v2);
+
+    EXPECT_TRUE(manager->updateSelectedSeatIds({}, {"S1"}));
+    const uint64_t v4 = manager->getDataVersion();
+    EXPECT_GT(v4, v3);
+
+    EXPECT_TRUE(manager->clearSeatData());
+    const uint64_t v5 = manager->getDataVersion();
+    EXPECT_GT(v5, v4);
+}
+
+TEST_F(SeatDataManagerTest, SetStyleKeyToConfigFromJSONInvalidReturnsFalse) {
+    const char *badJson = "{not valid json";
+    EXPECT_FALSE(manager->setStyleKeyToConfigFromJSON(badJson, std::strlen(badJson)));
+
+    const char *notArray = R"({"key": "a"})";
+    EXPECT_FALSE(manager->setStyleKeyToConfigFromJSON(notArray, std::strlen(notArray)));
 }

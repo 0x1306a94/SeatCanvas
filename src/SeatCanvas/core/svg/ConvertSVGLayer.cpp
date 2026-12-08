@@ -18,6 +18,7 @@
 #include <tgfx/layers/ShapeLayer.h>
 #include <tgfx/svg/SVGDOM.h>
 #include <tgfx/svg/SVGLengthContext.h>
+#include <tgfx/svg/TextShaper.h>
 #include <tgfx/svg/node/SVGCircle.h>
 #include <tgfx/svg/node/SVGEllipse.h>
 #include <tgfx/svg/node/SVGGroup.h>
@@ -32,7 +33,21 @@ namespace kk::svg {
 // ========== 辅助函数 ==========
 
 static std::shared_ptr<tgfx::Layer> buildTextLayerTreeFromNode(tgfx::SVGNode *node,
-                                                               const tgfx::SVGLengthContext &lengthContext);
+                                                               const tgfx::SVGLengthContext &lengthContext,
+                                                               tgfx::TextShaper *shaper);
+static std::shared_ptr<tgfx::Layer> convertTextWithShaper(tgfx::SVGText *node,
+                                                          const tgfx::SVGLengthContext &lengthContext,
+                                                          tgfx::TextShaper *shaper);
+static std::shared_ptr<tgfx::Layer> convertSVGNodeToLayerWithShaper(tgfx::SVGNode *node,
+                                                                    const tgfx::SVGLengthContext &lengthContext,
+                                                                    const ConvertSVGLayerOptions &options,
+                                                                    std::unordered_map<std::string, std::shared_ptr<tgfx::Layer>> *layerMap,
+                                                                    tgfx::TextShaper *shaper);
+static std::shared_ptr<tgfx::Layer> convertGroupWithShaper(const ConvertSVGLayerOptions &options,
+                                                           tgfx::SVGGroup *node,
+                                                           const tgfx::SVGLengthContext &lengthContext,
+                                                           std::unordered_map<std::string, std::shared_ptr<tgfx::Layer>> *layerMap,
+                                                           tgfx::TextShaper *shaper);
 
 struct TextRun {
     std::string text;
@@ -335,9 +350,14 @@ std::unique_ptr<ConvertSVGLayerResult> convertSVGDomToLayer(std::shared_ptr<tgfx
     auto container = kk::layer::BaseMapRootLayer::Make();
     container->setPath(path);
 
+    std::shared_ptr<tgfx::TextShaper> shaper = nullptr;
+    if (options.supportText) {
+        shaper = tgfx::TextShaper::Make(FontManager::GetFallbackTypefaces());
+    }
+
     auto &childrens = rootNode->getChildren();
     for (const auto &child : childrens) {
-        auto layer = convertSVGNodeToLayer(child.get(), viewportLengthContext, options, layerMap);
+        auto layer = convertSVGNodeToLayerWithShaper(child.get(), viewportLengthContext, options, layerMap, shaper.get());
         if (layer) {
             container->addChild(layer);
         }
@@ -379,9 +399,14 @@ std::shared_ptr<tgfx::Layer> convertSVGDomTextNodeToLayer(std::shared_ptr<tgfx::
     auto container = kk::layer::BaseMapRootLayer::Make();
     container->setPath(path);
 
+    auto shaper = tgfx::TextShaper::Make(FontManager::GetFallbackTypefaces());
+    if (shaper == nullptr) {
+        return container;
+    }
+
     auto &childrens = rootNode->getChildren();
     for (const auto &child : childrens) {
-        auto layer = buildTextLayerTreeFromNode(child.get(), viewportLengthContext);
+        auto layer = buildTextLayerTreeFromNode(child.get(), viewportLengthContext, shaper.get());
         if (layer != nullptr) {
             container->addChild(layer);
         }
@@ -391,11 +416,19 @@ std::shared_ptr<tgfx::Layer> convertSVGDomTextNodeToLayer(std::shared_ptr<tgfx::
 }
 
 std::shared_ptr<tgfx::Layer> convertSVGNodeToLayer(tgfx::SVGNode *node, const tgfx::SVGLengthContext &lengthContext, const ConvertSVGLayerOptions &options, std::unordered_map<std::string, std::shared_ptr<tgfx::Layer>> *layerMap) {
+    std::shared_ptr<tgfx::TextShaper> shaper = nullptr;
+    if (options.supportText) {
+        shaper = tgfx::TextShaper::Make(FontManager::GetFallbackTypefaces());
+    }
+    return convertSVGNodeToLayerWithShaper(node, lengthContext, options, layerMap, shaper.get());
+}
+
+static std::shared_ptr<tgfx::Layer> convertSVGNodeToLayerWithShaper(tgfx::SVGNode *node, const tgfx::SVGLengthContext &lengthContext, const ConvertSVGLayerOptions &options, std::unordered_map<std::string, std::shared_ptr<tgfx::Layer>> *layerMap, tgfx::TextShaper *shaper) {
     auto tag = node->tag();
     std::shared_ptr<tgfx::Layer> layer = nullptr;
     switch (tag) {
         case tgfx::SVGTag::G: {
-            layer = convertGroup(options, static_cast<tgfx::SVGGroup *>(node), lengthContext, layerMap);
+            layer = convertGroupWithShaper(options, static_cast<tgfx::SVGGroup *>(node), lengthContext, layerMap, shaper);
             break;
         }
         case tgfx::SVGTag::Line: {
@@ -427,14 +460,14 @@ std::shared_ptr<tgfx::Layer> convertSVGNodeToLayer(tgfx::SVGNode *node, const tg
             if (!options.supportText) {
                 return nullptr;
             }
-            layer = convertText(static_cast<tgfx::SVGText *>(node), lengthContext);
+            layer = convertTextWithShaper(static_cast<tgfx::SVGText *>(node), lengthContext, shaper);
             break;
         }
         default:
             return nullptr;
     }
     if (layer && layerMap != nullptr) {
-        std::string zoneId;
+        std::string zoneId = {};
         const auto &customAttributes = node->getCustomAttributes();
         for (const auto &item : customAttributes) {
             if (item.value.empty()) {
@@ -457,13 +490,14 @@ std::shared_ptr<tgfx::Layer> convertSVGNodeToLayer(tgfx::SVGNode *node, const tg
 }
 
 static std::shared_ptr<tgfx::Layer> buildTextLayerTreeFromNode(tgfx::SVGNode *node,
-                                                               const tgfx::SVGLengthContext &lengthContext) {
+                                                               const tgfx::SVGLengthContext &lengthContext,
+                                                               tgfx::TextShaper *shaper) {
     if (node == nullptr) {
         return nullptr;
     }
 
     if (node->tag() == tgfx::SVGTag::Text) {
-        return convertText(static_cast<tgfx::SVGText *>(node), lengthContext);
+        return convertTextWithShaper(static_cast<tgfx::SVGText *>(node), lengthContext, shaper);
     }
 
     if (node->tag() == tgfx::SVGTag::G) {
@@ -476,7 +510,7 @@ static std::shared_ptr<tgfx::Layer> buildTextLayerTreeFromNode(tgfx::SVGNode *no
         groupLayer->setMatrix(group->getTransform());
 
         for (const auto &child : group->getChildren()) {
-            auto childLayer = buildTextLayerTreeFromNode(child.get(), lengthContext);
+            auto childLayer = buildTextLayerTreeFromNode(child.get(), lengthContext, shaper);
             if (childLayer != nullptr) {
                 groupLayer->addChild(childLayer);
             }
@@ -493,13 +527,21 @@ static std::shared_ptr<tgfx::Layer> buildTextLayerTreeFromNode(tgfx::SVGNode *no
 }
 
 std::shared_ptr<tgfx::Layer> convertGroup(const ConvertSVGLayerOptions &options, tgfx::SVGGroup *node, const tgfx::SVGLengthContext &lengthContext, std::unordered_map<std::string, std::shared_ptr<tgfx::Layer>> *layerMap) {
+    std::shared_ptr<tgfx::TextShaper> shaper = nullptr;
+    if (options.supportText) {
+        shaper = tgfx::TextShaper::Make(FontManager::GetFallbackTypefaces());
+    }
+    return convertGroupWithShaper(options, node, lengthContext, layerMap, shaper.get());
+}
+
+static std::shared_ptr<tgfx::Layer> convertGroupWithShaper(const ConvertSVGLayerOptions &options, tgfx::SVGGroup *node, const tgfx::SVGLengthContext &lengthContext, std::unordered_map<std::string, std::shared_ptr<tgfx::Layer>> *layerMap, tgfx::TextShaper *shaper) {
     if (!node->hasChildren()) {
         return nullptr;
     }
     auto groupLayer = tgfx::Layer::Make();
     groupLayer->setMatrix(node->getTransform());
     for (auto const &child : node->getChildren()) {
-        auto layer = convertSVGNodeToLayer(child.get(), lengthContext, options, layerMap);
+        auto layer = convertSVGNodeToLayerWithShaper(child.get(), lengthContext, options, layerMap, shaper);
         if (layer) {
             groupLayer->addChild(layer);
         }
@@ -614,13 +656,16 @@ std::shared_ptr<kk::layer::SeatZoneLayer> convertRect(tgfx::SVGRect *node, const
 }
 
 std::shared_ptr<tgfx::Layer> convertText(tgfx::SVGText *node, const tgfx::SVGLengthContext &lengthContext) {
-    auto fallbackTypefaces = FontManager::GetFallbackTypefaces();
-    auto shaper = tgfx::TextShaper::Make(std::move(fallbackTypefaces));
+    auto shaper = tgfx::TextShaper::Make(FontManager::GetFallbackTypefaces());
+    return convertTextWithShaper(node, lengthContext, shaper.get());
+}
+
+static std::shared_ptr<tgfx::Layer> convertTextWithShaper(tgfx::SVGText *node, const tgfx::SVGLengthContext &lengthContext, tgfx::TextShaper *shaper) {
     if (shaper == nullptr) {
         return nullptr;
     }
 
-    std::vector<TextRun> runs;
+    std::vector<TextRun> runs = {};
     collectTextRuns(node, node, lengthContext, 0.0f, 0.0f, runs);
     if (runs.empty()) {
         return nullptr;
@@ -633,7 +678,7 @@ std::shared_ptr<tgfx::Layer> convertText(tgfx::SVGText *node, const tgfx::SVGLen
     }
     auto finalFontSize = lengthContext.resolve(fontSize.size(), tgfx::SVGLengthContext::LengthType::Vertical);
 
-    std::shared_ptr<tgfx::Layer> result;
+    std::shared_ptr<tgfx::Layer> result = nullptr;
     for (size_t i = 0; i < runs.size(); i++) {
         const auto &run = runs[i];
         auto textBlob = shaper->shape(run.text, typeface, finalFontSize);

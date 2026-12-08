@@ -96,11 +96,20 @@ void UniformData::setArrayData(const std::string &name, const void *data, int co
         return;
     }
 
+    if (count <= 0) {
+        return;
+    }
+
     const auto &[entrySize, entryAlign] = EntryOf(field->format);
     size_t alignedElementSize = AlignTo(entrySize, 16);
 
     const uint8_t *src = static_cast<const uint8_t *>(data);
     uint8_t *dst = _buffer + field->offset;
+
+    if (alignedElementSize == entrySize) {
+        std::memcpy(dst, src, entrySize * static_cast<size_t>(count));
+        return;
+    }
 
     for (int i = 0; i < count; ++i) {
         std::memcpy(dst + i * alignedElementSize, src + i * entrySize, entrySize);

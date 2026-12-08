@@ -60,28 +60,29 @@ std::shared_ptr<ZoneMeshInfo> BaseMapMeshBuilder::findZoneById(const std::string
     return nullptr;
 }
 
-std::vector<std::shared_ptr<ZoneMeshInfo>> BaseMapMeshBuilder::findZoneIntersectingRect(const tgfx::Rect &rect, std::vector<size_t> *visibleIndices) const {
-    std::vector<std::shared_ptr<ZoneMeshInfo>> result;
-
-    if (visibleIndices != nullptr) {
-        visibleIndices->clear();
-    }
-
-    int32_t index = -1;
-    for (const auto &zoneInfo : zoneMeshInfos) {
-        ++index;
-
+void BaseMapMeshBuilder::findVisibleZoneIndices(const tgfx::Rect &rect, std::vector<size_t> &visibleIndices) const {
+    visibleIndices.clear();
+    for (size_t index = 0; index < zoneMeshInfos.size(); ++index) {
+        const auto &zoneInfo = zoneMeshInfos[index];
         if (!zoneInfo) {
             continue;
         }
         if (tgfx::Rect::Intersects(rect, zoneInfo->fillBounds) || tgfx::Rect::Intersects(rect, zoneInfo->strokeBounds)) {
-            result.push_back(zoneInfo);
-            if (visibleIndices != nullptr) {
-                visibleIndices->push_back(static_cast<size_t>(index));
-            }
+            visibleIndices.push_back(index);
         }
     }
+}
 
+std::vector<std::shared_ptr<ZoneMeshInfo>> BaseMapMeshBuilder::findZoneIntersectingRect(const tgfx::Rect &rect, std::vector<size_t> *visibleIndices) const {
+    std::vector<size_t> localIndices = {};
+    auto &indices = visibleIndices != nullptr ? *visibleIndices : localIndices;
+    findVisibleZoneIndices(rect, indices);
+
+    std::vector<std::shared_ptr<ZoneMeshInfo>> result = {};
+    result.reserve(indices.size());
+    for (size_t index : indices) {
+        result.push_back(zoneMeshInfos[index]);
+    }
     return result;
 }
 

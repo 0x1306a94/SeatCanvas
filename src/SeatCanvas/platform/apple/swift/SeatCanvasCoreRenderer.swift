@@ -5,9 +5,9 @@
 //  Created by KK on 2026/1/18.
 //
 
+internal import SeatCanvas_Private
 import Foundation
 import MetalKit
-internal import SeatCanvas_Private
 
 @MainActor
 final class SeatCanvasCoreRenderer {
@@ -133,7 +133,7 @@ extension SeatCanvasCoreRenderer {
             return
         }
 
-        DispatchQueue.global(qos: .userInteractive).async {
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             var loadResult: UnsafeMutableRawPointer?
             if let parseConfigJSON {
                 loadResult = parseConfigJSON.withUnsafeBytes { parseConfigBuffer in
@@ -161,7 +161,7 @@ extension SeatCanvasCoreRenderer {
                 }
             }
 
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async {
                 guard let cppObject = self?.cppObject else {
                     return
                 }
@@ -335,7 +335,6 @@ extension SeatCanvasCoreRenderer {
         guard let cppObject else {
             return []
         }
-        let zoneIds = kk.bridge.SeatCanvasCoreRendererGetZoneIdsInOriginalRect(cppObject, rect)
-        return zoneIds
+        return kk.bridge.SeatCanvasCoreRendererGetZoneIdsInOriginalRect(cppObject, rect)
     }
 }

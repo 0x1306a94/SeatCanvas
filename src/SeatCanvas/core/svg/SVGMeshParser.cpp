@@ -306,8 +306,8 @@ std::shared_ptr<kk::renderer::ZoneMeshInfo> SVGMeshParser::processPath(const tgf
     }
 
     auto zoneMeshInfo = std::make_shared<kk::renderer::ZoneMeshInfo>();
-    zoneMeshInfo->zoneId = zoneId;
-    zoneMeshInfo->attributes = attributes;
+    zoneMeshInfo->zoneId = std::move(zoneId);
+    zoneMeshInfo->attributes = std::move(attributes);
     zoneMeshInfo->fillBounds = bounds;
     zoneMeshInfo->path = std::make_shared<tgfx::Path>(path);
 
@@ -315,9 +315,10 @@ std::shared_ptr<kk::renderer::ZoneMeshInfo> SVGMeshParser::processPath(const tgf
         zoneMeshInfo->fillColor = attribute->color().color();
     }
 
-    std::vector<float> fillTriangleVertices;
+    std::vector<float> fillTriangleVertices = {};
     tgfx::PathTriangulator::ToAATriangles(path, bounds, &fillTriangleVertices);
     if (!fillTriangleVertices.empty()) {
+        zoneMeshInfo->fillVertices.reserve(fillTriangleVertices.size() / 3);
         for (size_t idx = 0; idx < fillTriangleVertices.size(); idx += 3) {
             kk::renderer::BaseMapZoneVertex vertex{};
             vertex.x = fillTriangleVertices[idx];
@@ -398,10 +399,11 @@ std::shared_ptr<kk::renderer::ZoneMeshInfo> SVGMeshParser::processPath(const tgf
         auto strokePath = strokeShape->getPath();
         zoneMeshInfo->strokeOnTop = true;
         zoneMeshInfo->strokeBounds = strokePath.getBounds();
-        std::vector<float> strokeTriangleVertices;
+        std::vector<float> strokeTriangleVertices = {};
         tgfx::PathTriangulator::ToAATriangles(strokePath, zoneMeshInfo->strokeBounds,
                                               &strokeTriangleVertices);
         if (!strokeTriangleVertices.empty()) {
+            zoneMeshInfo->strokeVertices.reserve(strokeTriangleVertices.size() / 3);
             for (size_t idx = 0; idx < strokeTriangleVertices.size(); idx += 3) {
                 kk::renderer::BaseMapZoneVertex vertex{};
                 vertex.x = strokeTriangleVertices[idx];
@@ -415,10 +417,11 @@ std::shared_ptr<kk::renderer::ZoneMeshInfo> SVGMeshParser::processPath(const tgf
         expandedPath.addPath(strokeShape->getPath(), tgfx::PathOp::Union);
         zoneMeshInfo->strokeOnTop = false;
         zoneMeshInfo->strokeBounds = expandedPath.getBounds();
-        std::vector<float> strokeTriangleVertices;
+        std::vector<float> strokeTriangleVertices = {};
         tgfx::PathTriangulator::ToAATriangles(expandedPath, zoneMeshInfo->strokeBounds,
                                               &strokeTriangleVertices);
         if (!strokeTriangleVertices.empty()) {
+            zoneMeshInfo->strokeVertices.reserve(strokeTriangleVertices.size() / 3);
             for (size_t idx = 0; idx < strokeTriangleVertices.size(); idx += 3) {
                 kk::renderer::BaseMapZoneVertex vertex{};
                 vertex.x = strokeTriangleVertices[idx];

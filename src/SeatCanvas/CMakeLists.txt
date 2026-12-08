@@ -306,6 +306,11 @@ if(MACOS OR IOS)
         "$<$<COMPILE_LANGUAGE:Swift>:-emit-module-interface>"
         "$<$<COMPILE_LANGUAGE:Swift>:$<$<NOT:$<CONFIG:Debug>>:-whole-module-optimization>>"
     )
+    if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
+        target_compile_options(${LIB_TARGET_NAME} PRIVATE
+            "$<$<COMPILE_LANGUAGE:Swift>:-language-mode;6>"
+        )
+    endif()
     
     # _swift_generate_cxx_header_from_sources(${LIB_TARGET_NAME} 
     #     ${LIB_TARGET_NAME}-Bridge-swift.h

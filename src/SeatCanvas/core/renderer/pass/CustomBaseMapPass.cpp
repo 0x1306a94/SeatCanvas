@@ -13,13 +13,13 @@
 
 #include "core/Log.hpp"
 #include <algorithm>
+#include <cstring>
 #include <tgfx/core/Image.h>
 #include <tgfx/core/Surface.h>
 #include <tgfx/gpu/Context.h>
 #include <tgfx/gpu/GPU.h>
 #include <tgfx/gpu/GPUBuffer.h>
 #include <tgfx/gpu/Texture.h>
-#include <unordered_set>
 
 namespace kk::renderer {
 static constexpr char FILL_VERTEXT_SHADER[] = R"(
@@ -68,8 +68,8 @@ CustomBaseMapPass::CustomBaseMapPass() {
     memset(&bitFields, 0, sizeof(bitFields));
     bitFields.dirtyFillUBO = true;
     bitFields.dirtyFillVBO = true;
-    bitFields.dirtyStrokeUBO = true;
-    bitFields.dirtyStrokeVBO = true;
+    bitFields.dirtyColorTexture = true;
+    bitFields.hasStrokeZones = false;
     bitFields.avaiable = false;
 
     position = {"inPosition", tgfx::VertexFormat::Float2};
@@ -89,6 +89,12 @@ CustomBaseMapPass::~CustomBaseMapPass() {
 void CustomBaseMapPass::updateMeshBuilder(std::shared_ptr<BaseMapMeshBuilder> meshBuilder) {
     if (meshBuilder == nullptr) {
         this->meshBuilder = nullptr;
+        this->fillVBOBuffer = nullptr;
+        this->visibleIndices.clear();
+        this->lastStrokeScale = -1.0f;
+        bitFields.dirtyFillVBO = true;
+        bitFields.dirtyColorTexture = true;
+        bitFields.hasStrokeZones = false;
         return;
     }
 
@@ -96,9 +102,12 @@ void CustomBaseMapPass::updateMeshBuilder(std::shared_ptr<BaseMapMeshBuilder> me
         return;
     }
 
-    this->meshBuilder = meshBuilder;
+    this->meshBuilder = std::move(meshBuilder);
     this->fillVBOBuffer = nullptr;
+    this->lastStrokeScale = -1.0f;
     bitFields.dirtyFillVBO = true;
+    bitFields.dirtyColorTexture = true;
+    bitFields.hasStrokeZones = false;
 }
 
 void CustomBaseMapPass::updateColorState(kk::BaseMapColorState state) {
@@ -106,6 +115,11 @@ void CustomBaseMapPass::updateColorState(kk::BaseMapColorState state) {
         return;
     }
     colorState = state;
+    bitFields.dirtyColorTexture = true;
+}
+
+void CustomBaseMapPass::invalidateColorTexture() {
+    bitFields.dirtyColorTexture = true;
 }
 
 bool CustomBaseMapPass::onDraw(tgfx::CommandEncoder *encoder, const SeatCanvasCoreRendererState *state) {
@@ -114,8 +128,7 @@ bool CustomBaseMapPass::onDraw(tgfx::CommandEncoder *encoder, const SeatCanvasCo
         return false;
     }
 
-    auto visibleIndices = getVisibleZoneMesheIndices(state);
-    if (visibleIndices.empty()) {
+    if (!updateVisibleZoneMeshIndices(state)) {
         return false;
     }
 
@@ -203,14 +216,18 @@ std::shared_ptr<tgfx::Image> CustomBaseMapPass::outputImage() {
 
 void CustomBaseMapPass::onResetGPUResources() {
     fillVBOBuffer.reset();
+    fillUBOBuffer.reset();
     fillPipeline.reset();
     textureImage.reset();
     msaaTexture.reset();
     renderTexture.reset();
     colorTexture.reset();
     colorSampler.reset();
+    lastStrokeScale = -1.0f;
 
     bitFields.dirtyFillVBO = true;
+    bitFields.dirtyFillUBO = true;
+    bitFields.dirtyColorTexture = true;
 }
 
 std::string CustomBaseMapPass::onBuildVertexShader() const {
@@ -444,6 +461,7 @@ bool CustomBaseMapPass::updateColorTexture(tgfx::GPU *gpu, const SeatCanvasCoreR
     int textureWidth = std::min(colorCount, maxTextureWidth);
     int textureHeight = (colorCount + maxTextureWidth - 1) / maxTextureWidth;
 
+    bool textureRecreated = false;
     if (!colorTexture || colorTexture->width() != textureWidth || colorTexture->height() != textureHeight) {
         tgfx::TextureDescriptor desc{
             textureWidth,
@@ -457,12 +475,28 @@ bool CustomBaseMapPass::updateColorTexture(tgfx::GPU *gpu, const SeatCanvasCoreR
         if (!colorTexture) {
             return false;
         }
+        textureRecreated = true;
+    }
+
+    float strokeScale = -1.0f;
+    if (state != nullptr) {
+        auto baseMapSize = state->getOriginSize();
+        auto normalizedContentSize = state->getNormalizedContentSize();
+        if (baseMapSize.width > 0.0f) {
+            strokeScale = (normalizedContentSize.width / baseMapSize.width) * state->getZoomScale();
+        }
+    }
+
+    bool strokeScaleChanged = bitFields.hasStrokeZones && (strokeScale != lastStrokeScale);
+    if (!textureRecreated && !bitFields.dirtyColorTexture && !strokeScaleChanged) {
+        return true;
     }
 
     auto rowBytes = static_cast<size_t>(textureWidth * 4);
-    std::vector<uint8_t> pixelData(textureHeight * rowBytes);
-    std::fill(pixelData.begin(), pixelData.end(), 0);
+    size_t totalBytes = static_cast<size_t>(textureHeight) * rowBytes;
+    colorPixelData.assign(totalBytes, 0);
 
+    bool foundStroke = false;
     for (size_t index = 0; index < zoneMeshInfos.size(); index++) {
         const auto &zoneMesh = zoneMeshInfos[index];
         auto fillColorToUse = zoneMesh->fillColor;
@@ -470,39 +504,39 @@ bool CustomBaseMapPass::updateColorTexture(tgfx::GPU *gpu, const SeatCanvasCoreR
             fillColorToUse = zoneMesh->alternateColor;
         }
 
-        auto fillColorIndex = index * 2;
-        auto strokeColorIndex = fillColorIndex + 1;
+        size_t fillColorIndex = index * 2;
+        size_t strokeColorIndex = fillColorIndex + 1;
 
         if (fillColorToUse) {
-            int row = static_cast<int>(fillColorIndex / textureWidth);
-            int col = static_cast<int>(fillColorIndex % textureWidth);
-            size_t pixelIndex = (row * textureWidth + col) * 4;
-            auto &color = fillColorToUse.value();
-            pixelData[pixelIndex + 0] = static_cast<uint8_t>(color.red * 255.0f);
-            pixelData[pixelIndex + 1] = static_cast<uint8_t>(color.green * 255.0f);
-            pixelData[pixelIndex + 2] = static_cast<uint8_t>(color.blue * 255.0f);
-            pixelData[pixelIndex + 3] = static_cast<uint8_t>(color.alpha * 255.0f);
+            size_t pixelIndex = fillColorIndex * 4;
+            const auto &color = fillColorToUse.value();
+            colorPixelData[pixelIndex + 0] = static_cast<uint8_t>(color.red * 255.0f);
+            colorPixelData[pixelIndex + 1] = static_cast<uint8_t>(color.green * 255.0f);
+            colorPixelData[pixelIndex + 2] = static_cast<uint8_t>(color.blue * 255.0f);
+            colorPixelData[pixelIndex + 3] = static_cast<uint8_t>(color.alpha * 255.0f);
         }
 
         if (zoneMesh->strokeColor) {
-            float strokeAlpha = hairlineStrokeAlpha(state, zoneMesh->strokeWidth);
+            foundStroke = true;
+            float strokeAlpha = strokeScale >= 0.0f ? hairlineStrokeAlpha(strokeScale, zoneMesh->strokeWidth) : 1.0f;
             if (strokeAlpha <= 0.0f) {
                 continue;
             }
 
-            int row = static_cast<int>(strokeColorIndex / textureWidth);
-            int col = static_cast<int>(strokeColorIndex % textureWidth);
-            size_t pixelIndex = (row * textureWidth + col) * 4;
-            auto &color = zoneMesh->strokeColor.value();
+            size_t pixelIndex = strokeColorIndex * 4;
+            const auto &color = zoneMesh->strokeColor.value();
 
-            pixelData[pixelIndex + 0] = static_cast<uint8_t>(color.red * 255.0f);
-            pixelData[pixelIndex + 1] = static_cast<uint8_t>(color.green * 255.0f);
-            pixelData[pixelIndex + 2] = static_cast<uint8_t>(color.blue * 255.0f);
-            pixelData[pixelIndex + 3] = static_cast<uint8_t>(color.alpha * 255.0f * strokeAlpha);
+            colorPixelData[pixelIndex + 0] = static_cast<uint8_t>(color.red * 255.0f);
+            colorPixelData[pixelIndex + 1] = static_cast<uint8_t>(color.green * 255.0f);
+            colorPixelData[pixelIndex + 2] = static_cast<uint8_t>(color.blue * 255.0f);
+            colorPixelData[pixelIndex + 3] = static_cast<uint8_t>(color.alpha * 255.0f * strokeAlpha);
         }
     }
 
-    gpu->queue()->writeTexture(colorTexture, tgfx::Rect::MakeWH(textureWidth, textureHeight), pixelData.data(), rowBytes);
+    gpu->queue()->writeTexture(colorTexture, tgfx::Rect::MakeWH(textureWidth, textureHeight), colorPixelData.data(), rowBytes);
+    bitFields.hasStrokeZones = foundStroke;
+    bitFields.dirtyColorTexture = false;
+    lastStrokeScale = strokeScale;
     return true;
 }
 
@@ -560,19 +594,10 @@ void CustomBaseMapPass::renderFill(std::shared_ptr<tgfx::RenderPass> &renderPass
     }
 }
 
-float CustomBaseMapPass::hairlineStrokeAlpha(const SeatCanvasCoreRendererState *state, float strokeWidth) const {
-    if (state == nullptr) {
-        return 1.0f;
-    }
-
+float CustomBaseMapPass::hairlineStrokeAlpha(float strokeScale, float strokeWidth) const {
     // 计算 stroke 在屏幕上的实际像素宽度
     // screenStrokeWidth = strokeWidth * originalToNormalizedScale * zoomScale
-    auto baseMapSize = state->getOriginSize();
-    auto normalizedContentSize = state->getNormalizedContentSize();
-    auto zoomScale = state->getZoomScale();
-
-    float originalToNormalizedScale = normalizedContentSize.width / baseMapSize.width;
-    float screenStrokeWidth = strokeWidth * originalToNormalizedScale * zoomScale;
+    float screenStrokeWidth = strokeWidth * strokeScale;
 
     // Hairline 淡出逻辑：
     // - 当 screenStrokeWidth >= 1.0px 时，完全显示 (alpha = 1.0)
@@ -594,24 +619,20 @@ float CustomBaseMapPass::hairlineStrokeAlpha(const SeatCanvasCoreRendererState *
     return strokeAlpha;
 }
 
-std::vector<size_t> CustomBaseMapPass::getVisibleZoneMesheIndices(const SeatCanvasCoreRendererState *state) const {
+bool CustomBaseMapPass::updateVisibleZoneMeshIndices(const SeatCanvasCoreRendererState *state) {
+    visibleIndices.clear();
     if (!meshBuilder || !state) {
-        return {};
+        return false;
     }
 
     // 计算可见区域
     tgfx::Rect visibleRect = state->getVisibleOriginalRect();
     if (visibleRect.isEmpty()) {
-        return {};
+        return false;
     }
 
-    // 扩大一点点，避免出现刚好在边缘的隐藏/显示，视觉上体验不好
-    //    visibleRect.outset(60, 60);
-
-    // 查找与可见区域相交的所有区域
-    const auto &ZoneMeshInfos = meshBuilder->getZoneMeshInfos();
-    std::vector<size_t> visibleIndices{};
-    meshBuilder->findZoneIntersectingRect(visibleRect, &visibleIndices);
-    return visibleIndices;
+    // 查找与可见区域相交的所有区域索引
+    meshBuilder->findVisibleZoneIndices(visibleRect, visibleIndices);
+    return !visibleIndices.empty();
 }
 };  // namespace kk::renderer

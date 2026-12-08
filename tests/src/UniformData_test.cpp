@@ -667,3 +667,31 @@ TEST(UniformData, SingleInt4) {
     // Int4: 16 bytes, aligns to 16
     EXPECT_EQ(uniformData.size(), 16u);
 }
+
+TEST(UniformData, SetArrayDataFloat4ContiguousFastPath) {
+    std::vector<Uniform> uniforms = {Uniform("u_rects", UniformFormat::Float4, 3)};
+    UniformData uniformData(uniforms);
+
+    uint8_t buffer[64] = {};
+    std::memset(buffer, 0xAA, sizeof(buffer));
+    uniformData.setBuffer(buffer);
+
+    const float rects[12] = {
+        0.1f, 0.2f, 0.3f, 0.4f,
+        1.1f, 1.2f, 1.3f, 1.4f,
+        2.1f, 2.2f, 2.3f, 2.4f,
+    };
+    uniformData.setArrayData("u_rects", rects, 2);
+
+    float readBack[8] = {};
+    std::memcpy(readBack, buffer, sizeof(readBack));
+    for (int i = 0; i < 8; ++i) {
+        EXPECT_FLOAT_EQ(readBack[i], rects[i]);
+    }
+    // Third element should remain untouched
+    EXPECT_EQ(buffer[32], 0xAA);
+
+    // Zero count should be a safe no-op
+    uniformData.setArrayData("u_rects", rects, 0);
+    EXPECT_EQ(buffer[32], 0xAA);
+}

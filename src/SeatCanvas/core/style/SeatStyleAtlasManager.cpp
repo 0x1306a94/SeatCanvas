@@ -95,6 +95,11 @@ void SeatStyleAtlasManager::generateAtlas() {
         tgfx::TextureUsage::RENDER_ATTACHMENT | tgfx::TextureUsage::TEXTURE_BINDING,
     };
     auto texture = context->gpu()->createTexture(desc);
+    if (!texture) {
+        atlasTexture = nullptr;
+        uvRects.clear();
+        return;
+    }
     auto surface = tgfx::Surface::MakeFrom(context, texture->getBackendTexture(), tgfx::ImageOrigin::TopLeft);
     if (!surface) {
         atlasTexture = nullptr;
@@ -117,6 +122,9 @@ void SeatStyleAtlasManager::generateAtlas() {
     uvRects.clear();
     uvOffsets.clear();
     styleIdToIndexMap.clear();
+    uvRects.reserve(renderedRects.size());
+    uvOffsets.reserve(renderedRects.size() * 4);
+    styleIdToIndexMap.reserve(renderedRects.size());
 
     int32_t index = 0;
     for (const auto &[styleId, rect] : renderedRects) {

@@ -189,6 +189,31 @@ TEST(BaseMapMeshBuilder, FindZoneIntersectingRectPopulatesVisibleIndices) {
     EXPECT_EQ(indices[1], 1u);
 }
 
+// ---------- findVisibleZoneIndices ----------
+
+TEST(BaseMapMeshBuilder, FindVisibleZoneIndicesMatchesIntersectingZones) {
+    BaseMapMeshBuilder builder;
+    builder.addZoneMeshInfo(makeZoneInfo("z1", 0.f, 0.f, 50.f, 50.f));
+    builder.addZoneMeshInfo(makeZoneInfo("z2", 200.f, 200.f, 50.f, 50.f));
+    builder.addZoneMeshInfo(makeZoneInfo("z3", 40.f, 40.f, 50.f, 50.f));
+
+    std::vector<size_t> indices = {99u, 100u};
+    builder.findVisibleZoneIndices(tgfx::Rect::MakeXYWH(0.f, 0.f, 60.f, 60.f), indices);
+
+    ASSERT_EQ(indices.size(), 2u);
+    EXPECT_EQ(indices[0], 0u);
+    EXPECT_EQ(indices[1], 2u);
+}
+
+TEST(BaseMapMeshBuilder, FindVisibleZoneIndicesNoMatchClearsOutput) {
+    BaseMapMeshBuilder builder;
+    builder.addZoneMeshInfo(makeZoneInfo("z1", 0.f, 0.f, 50.f, 50.f));
+
+    std::vector<size_t> indices = {0u};
+    builder.findVisibleZoneIndices(tgfx::Rect::MakeXYWH(500.f, 500.f, 10.f, 10.f), indices);
+    EXPECT_TRUE(indices.empty());
+}
+
 // ---------- findZoneContainingPoint ----------
 
 TEST(BaseMapMeshBuilder, FindZoneContainingPointInside) {

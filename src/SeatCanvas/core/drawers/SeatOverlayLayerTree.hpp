@@ -12,6 +12,7 @@
 
 #include <memory>
 
+#include <tgfx/core/Rect.h>
 #include <tgfx/core/Size.h>
 #include <tgfx/layers/DisplayList.h>
 
@@ -76,6 +77,8 @@ class SeatOverlayLayerTree : public kk::drawers::Drawer {
     tgfx::Size _viewSize = {};
     tgfx::Size _containerSize = {};
     tgfx::Size _baseMapSize = {};
+    tgfx::Rect _lastLineBoxRect = {tgfx::Rect::MakeEmpty()};
+    bool _hasLineBoxRect = {false};
     kk::EdgeInsets _inset = {};
     bool _rebuildAreaCacheImage = {true};
     std::shared_ptr<tgfx::Layer> _root = {nullptr};

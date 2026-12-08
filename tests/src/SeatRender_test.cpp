@@ -307,4 +307,65 @@ TEST_F(SeatCanvasTestFixture, ZoneColorOnPerformbg3) {
     EXPECT_TRUE(compareBaseline("BaseMap/Performbg3ZoneColor"));
 }
 
+TEST_F(SeatCanvasTestFixture, MultiFrameZoneColorInvalidatesColorTextureCache) {
+    ASSERT_NE(renderer, nullptr);
+    ASSERT_TRUE(loadSVGBaseMap(*renderer, "resources/SeatCanvasSample.bundle/default/basemap/performbg.svg"));
+    // First frame populates cached colorTexture with initial colors
+    renderFrame(*renderer);
+    EXPECT_TRUE(compareBaseline("BaseMap/Initialize"));
+
+    // Updating zone color on a subsequent frame must invalidate colorTexture cache
+    renderer->updateSeatZoneAlternateColors({{"20024", tgfx::Color::Red()}});
+    renderFrame(*renderer);
+    EXPECT_TRUE(compareBaseline("BaseMap/ChangeZoneColor"));
+}
+
+TEST_F(SeatCanvasTestFixture, MultiFrameSeatSelectionAndCacheReuse) {
+    ASSERT_NE(renderer, nullptr);
+    ASSERT_TRUE(loadSVGBaseMap(*renderer, "resources/SeatCanvasSample.bundle/default/basemap/performbg.svg"));
+
+    const char *seatDataPath = "resources/SeatCanvasSample.bundle/default/seatdata/performbg.json";
+    auto [seatDataMap, pricecodes] = loadSeatData(seatDataPath);
+    ASSERT_GT(seatDataMap.size(), 0u);
+    ASSERT_GT(pricecodes.size(), 0u);
+
+    renderer->setSeatSize(24.0f);
+    renderer->registerPricecodes(pricecodes);
+    resolvePricecodeIndices(seatDataMap, seatDataPath, pricecodes);
+    renderer->setStyleIdToConfig(buildDefaultStyleConfigs(pricecodes));
+
+    for (auto &[zoneId, seats] : seatDataMap) {
+        renderer->setSeatData(zoneId, seats);
+        std::vector<uint32_t> statuses(seats.size(), 0);
+        for (size_t i = 0; i < statuses.size(); ++i) {
+            statuses[i] = static_cast<uint32_t>(i % 3);
+        }
+        renderer->updateSeatStatusesForZone(zoneId, statuses.data(), statuses.size());
+    }
+
+    const auto &zoomLevel = renderer->zoomLevelConfig();
+    renderer->setZoomScale(zoomLevel.seat);
+
+    // Frame 1: render before selection (populates seat instance cache & GPU buffers)
+    renderFrame(*renderer);
+
+    // Frame 2: apply selection, must invalidate cached seat instances & re-upload GPU buffer
+    std::vector<std::string> selectedIds = {};
+    for (auto &[zoneId, seats] : seatDataMap) {
+        if (selectedIds.size() >= 20) {
+            break;
+        }
+        for (size_t i = 0; i < std::min(size_t(3), seats.size()) && selectedIds.size() < 20; ++i) {
+            selectedIds.push_back(seats[i].seatId);
+        }
+    }
+    renderer->setSelectedSeatIds(selectedIds);
+    renderFrame(*renderer);
+    EXPECT_TRUE(compareBaseline("BaseMap/SeatRendering"));
+
+    // Frame 3: re-render with unchanged viewport/data (hits cached seat instances & GPU buffers)
+    renderFrame(*renderer);
+    EXPECT_TRUE(compareBaseline("BaseMap/SeatRendering"));
+}
+
 };  // namespace kk::test

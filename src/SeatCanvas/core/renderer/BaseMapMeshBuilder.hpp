@@ -64,6 +64,11 @@ class BaseMapMeshBuilder {
     /// @return 区域网格信息，如果不存在则返回 nullptr
     std::shared_ptr<ZoneMeshInfo> findZoneById(const std::string &zoneId) const;
 
+    /// 查找与指定矩形相交的所有区域索引（避免构造 ZoneMeshInfo shared_ptr 数组）
+    /// @param rect 查询矩形
+    /// @param visibleIndices 输出相交的区域索引列表
+    void findVisibleZoneIndices(const tgfx::Rect &rect, std::vector<size_t> &visibleIndices) const;
+
     /// 查找与指定矩形相交的所有区域
     /// @param rect 查询矩形
     /// @param visibleIndices 索引

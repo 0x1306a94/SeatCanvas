@@ -31,6 +31,7 @@ class CustomBaseMapPass : public CustomRenderPass {
 
     void updateMeshBuilder(std::shared_ptr<BaseMapMeshBuilder> meshBuilder);
     void updateColorState(kk::BaseMapColorState state);
+    void invalidateColorTexture();
 
     virtual bool onDraw(tgfx::CommandEncoder *encoder, const SeatCanvasCoreRendererState *state) override;
     virtual std::shared_ptr<tgfx::Image> outputImage() override;
@@ -56,24 +57,24 @@ class CustomBaseMapPass : public CustomRenderPass {
     bool updateFillUBOBuffer();
     bool updateColorTexture(tgfx::GPU *gpu, const SeatCanvasCoreRendererState *state);
     void renderFill(std::shared_ptr<tgfx::RenderPass> &renderPass, const std::vector<size_t> &visibleIndices);
-    float hairlineStrokeAlpha(const SeatCanvasCoreRendererState *state, float strokeWidth) const;
+    float hairlineStrokeAlpha(float strokeScale, float strokeWidth) const;
 
-    /// CPU 侧可见性裁剪：获取可见的区域网格信息数组
+    /// CPU 侧可见性裁剪：更新可见的区域网格索引数组（复用成员缓冲区避免每帧分配）
     /// @param state 渲染状态
-    /// @return 可见的区域网格信息数组索引（按原始顺序）
-    std::vector<size_t> getVisibleZoneMesheIndices(const SeatCanvasCoreRendererState *state) const;
+    bool updateVisibleZoneMeshIndices(const SeatCanvasCoreRendererState *state);
 
   private:
     struct {
         bool dirtyFillUBO : 1;
         bool dirtyFillVBO : 1;
-        bool dirtyStrokeUBO : 1;
-        bool dirtyStrokeVBO : 1;
+        bool dirtyColorTexture : 1;
+        bool hasStrokeZones : 1;
         bool avaiable : 1;
     } bitFields = {};
 
     tgfx::Matrix mvpMatrix = {tgfx::Matrix::I()};
     kk::BaseMapColorState colorState = {kk::BaseMapColorState::Original};
+    float lastStrokeScale = {-1.0f};
     std::shared_ptr<BaseMapMeshBuilder> meshBuilder = {nullptr};
     std::unique_ptr<UniformData> fillUniformData = {nullptr};
     std::shared_ptr<tgfx::GPUBuffer> fillVBOBuffer = {nullptr};
@@ -82,6 +83,8 @@ class CustomBaseMapPass : public CustomRenderPass {
     std::shared_ptr<tgfx::Image> textureImage = {nullptr};
     std::shared_ptr<tgfx::Texture> msaaTexture = {nullptr};
     std::shared_ptr<tgfx::Texture> renderTexture = {nullptr};
+    std::vector<size_t> visibleIndices = {};
+    std::vector<uint8_t> colorPixelData = {};
     tgfx::Attribute position;
     tgfx::Attribute coverage;
     tgfx::Attribute colorIndex;

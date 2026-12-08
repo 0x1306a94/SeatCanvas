@@ -30,44 +30,53 @@ bool SeatDataManager::setSeatData(const std::string &zoneId, const std::vector<k
         return false;
     }
 
-    if (auto oldIter = _seatDataMap.find(zoneId); oldIter != _seatDataMap.end()) {
-        for (const auto &seat : oldIter->second) {
+    if (auto oldIter = _zoneSeatEntries.find(zoneId); oldIter != _zoneSeatEntries.end()) {
+        _totalSeatCount -= oldIter->second.seats.size();
+        for (const auto &seat : oldIter->second.seats) {
             _seatIndexById.erase(seat.seatId);
             _selectedSeatIds.erase(seat.seatId);
         }
     }
 
-    std::vector<kk::SeatData> validSeats = {};
-    validSeats.reserve(seats.size());
+    ZoneSeatEntry entry = {};
+    entry.seats.reserve(seats.size());
     for (const auto &seat : seats) {
         if (!seat.isValid()) {
             continue;
         }
-        validSeats.push_back(seat);
+        entry.seats.push_back(seat);
     }
 
-    _seatDataMap[zoneId] = std::move(validSeats);
+    const size_t validCount = entry.seats.size();
+    entry.statuses.assign(validCount, 0);
+    entry.selected.assign(validCount, 0);
 
-    ZoneSeatRuntimeState runtimeState = {};
-    runtimeState.statuses.assign(_seatDataMap[zoneId].size(), 0);
-    _seatStateByZone[zoneId] = std::move(runtimeState);
-
-    const auto &storedSeats = _seatDataMap[zoneId];
-    for (size_t index = 0; index < storedSeats.size(); ++index) {
-        _seatIndexById[storedSeats[index].seatId] = SeatLocation{zoneId, index};
+    _seatIndexById.reserve(_seatIndexById.size() + validCount);
+    const bool hasSelectedIds = !_selectedSeatIds.empty();
+    for (size_t index = 0; index < validCount; ++index) {
+        const auto &seatId = entry.seats[index].seatId;
+        _seatIndexById[seatId] = SeatLocation{zoneId, index};
+        if (hasSelectedIds && _selectedSeatIds.find(seatId) != _selectedSeatIds.end()) {
+            entry.selected[index] = 1;
+        }
     }
+
+    _totalSeatCount += validCount;
+    _zoneSeatEntries[zoneId] = std::move(entry);
+    ++_dataVersion;
 
     return true;
 }
 
 bool SeatDataManager::clearSeatData() {
-    if (_seatDataMap.empty() && _seatStateByZone.empty() && _seatIndexById.empty() && _selectedSeatIds.empty()) {
+    if (_zoneSeatEntries.empty() && _seatIndexById.empty() && _selectedSeatIds.empty()) {
         return false;
     }
-    _seatDataMap.clear();
-    _seatStateByZone.clear();
+    _zoneSeatEntries.clear();
     _seatIndexById.clear();
     _selectedSeatIds.clear();
+    _totalSeatCount = 0;
+    ++_dataVersion;
     return true;
 }
 
@@ -81,7 +90,7 @@ void SeatDataManager::registerPricecodes(const std::vector<std::string> &priceco
         }
         _pricecodeToIndex.emplace(pricecodes[index], static_cast<uint16_t>(index));
     }
-    if (_atlasManager->getUVOffsetCount() > 0) {
+    if (_atlasManager && _atlasManager->getUVOffsetCount() > 0) {
         rebuildStyleKeyLookup();
     }
 }
@@ -104,17 +113,20 @@ bool SeatDataManager::updateSeatStatuses(const std::vector<kk::SeatStatusUpdate>
         if (locationIter == _seatIndexById.end()) {
             continue;
         }
-        auto stateIter = _seatStateByZone.find(locationIter->second.zoneId);
-        if (stateIter == _seatStateByZone.end()) {
+        auto zoneIter = _zoneSeatEntries.find(locationIter->second.zoneId);
+        if (zoneIter == _zoneSeatEntries.end()) {
             continue;
         }
-        if (locationIter->second.index >= stateIter->second.statuses.size()) {
+        if (locationIter->second.index >= zoneIter->second.statuses.size()) {
             continue;
         }
-        stateIter->second.statuses[locationIter->second.index] = update.status;
+        zoneIter->second.statuses[locationIter->second.index] = update.status;
         changed = true;
     }
 
+    if (changed) {
+        ++_dataVersion;
+    }
     return changed;
 }
 
@@ -123,22 +135,30 @@ bool SeatDataManager::updateSeatStatusesForZone(const std::string &zoneId, const
         return false;
     }
 
-    auto dataIter = _seatDataMap.find(zoneId);
-    auto stateIter = _seatStateByZone.find(zoneId);
-    if (dataIter == _seatDataMap.end() || stateIter == _seatStateByZone.end()) {
+    auto zoneIter = _zoneSeatEntries.find(zoneId);
+    if (zoneIter == _zoneSeatEntries.end()) {
         return false;
     }
-    if (count != dataIter->second.size()) {
+    if (count != zoneIter->second.seats.size()) {
         return false;
     }
 
-    stateIter->second.statuses.assign(statuses, statuses + count);
+    zoneIter->second.statuses.assign(statuses, statuses + count);
+    ++_dataVersion;
     return true;
 }
 
 void SeatDataManager::setSelectedSeatIds(const std::vector<std::string> &seatIds) {
+    for (const auto &oldSeatId : _selectedSeatIds) {
+        setSeatSelectedFlag(oldSeatId, false);
+    }
     _selectedSeatIds.clear();
-    _selectedSeatIds.insert(seatIds.begin(), seatIds.end());
+    _selectedSeatIds.reserve(seatIds.size());
+    for (const auto &seatId : seatIds) {
+        _selectedSeatIds.insert(seatId);
+        setSeatSelectedFlag(seatId, true);
+    }
+    ++_dataVersion;
 }
 
 bool SeatDataManager::updateSelectedSeatIds(const std::vector<std::string> &added, const std::vector<std::string> &removed) {
@@ -147,13 +167,18 @@ bool SeatDataManager::updateSelectedSeatIds(const std::vector<std::string> &adde
     }
 
     for (const auto &seatId : removed) {
-        _selectedSeatIds.erase(seatId);
+        if (_selectedSeatIds.erase(seatId) > 0) {
+            setSeatSelectedFlag(seatId, false);
+        }
     }
     for (const auto &seatId : added) {
         if (!seatId.empty()) {
-            _selectedSeatIds.insert(seatId);
+            if (_selectedSeatIds.insert(seatId).second) {
+                setSeatSelectedFlag(seatId, true);
+            }
         }
     }
+    ++_dataVersion;
     return true;
 }
 
@@ -162,6 +187,7 @@ bool SeatDataManager::setStyleIdToConfig(const std::unordered_map<std::string, s
     auto changed = _atlasManager->setStyleIdToConfigs(styleIdToConfig);
     if (changed) {
         _uvIndexByStyleKey.clear();
+        ++_dataVersion;
     }
     return changed;
 }
@@ -171,16 +197,11 @@ bool SeatDataManager::setStyleKeyToConfigFromJSON(const void *bytes, size_t len)
         return setStyleIdToConfig({});
     }
 
-    std::string jsonString(reinterpret_cast<const char *>(bytes), len);
-
-    if (!nlohmann::json::accept(jsonString)) {
-        SC_LOG_ERROR("Invalid JSON format");
-        return false;
-    }
-
-    auto json = nlohmann::json::parse(jsonString, nullptr, false);
+    const auto *begin = reinterpret_cast<const char *>(bytes);
+    const auto *end = begin + len;
+    auto json = nlohmann::json::parse(begin, end, nullptr, false);
     if (json.is_discarded()) {
-        SC_LOG_ERROR("Failed to parse JSON");
+        SC_LOG_ERROR("Invalid JSON format");
         return false;
     }
 
@@ -190,6 +211,7 @@ bool SeatDataManager::setStyleKeyToConfigFromJSON(const void *bytes, size_t len)
     }
 
     std::unordered_map<std::string, std::shared_ptr<SeatStyleConfig>> styleIdToConfig = {};
+    styleIdToConfig.reserve(json.size());
 
     for (const auto &entry : json) {
         if (!entry.contains("key") || !entry.contains("config")) {
@@ -220,7 +242,7 @@ bool SeatDataManager::setStyleKeyToConfigFromJSON(const void *bytes, size_t len)
             continue;
         }
 
-        styleIdToConfig[styleId] = config;
+        styleIdToConfig[std::move(styleId)] = std::move(config);
     }
 
     return setStyleIdToConfig(styleIdToConfig);
@@ -229,9 +251,11 @@ bool SeatDataManager::setStyleKeyToConfigFromJSON(const void *bytes, size_t len)
 void SeatDataManager::rebuildStyleKeyLookup() {
     _uvIndexByStyleKey.clear();
     if (_registeredStyleIdToConfig.empty()) {
+        ++_dataVersion;
         return;
     }
 
+    _uvIndexByStyleKey.reserve(_registeredStyleIdToConfig.size());
     for (const auto &entry : _registeredStyleIdToConfig) {
         auto parsed = parseSeatStyleId(entry.first);
         if (!parsed.has_value()) {
@@ -255,6 +279,7 @@ void SeatDataManager::rebuildStyleKeyLookup() {
         SeatRenderStyleKey styleKey{pricecodeIndex, parsed->status, parsed->selected};
         _uvIndexByStyleKey[styleKey] = uvIndex;
     }
+    ++_dataVersion;
 }
 
 SeatDataManager::CollectResult SeatDataManager::collectVisibleSeatInstances(
@@ -264,53 +289,97 @@ SeatDataManager::CollectResult SeatDataManager::collectVisibleSeatInstances(
 
     CollectResult result = {};
 
-    if (!meshBuilder || visibleOriginalRect.isEmpty()) {
+    if (!meshBuilder || visibleOriginalRect.isEmpty() || _zoneSeatEntries.empty() || _uvIndexByStyleKey.empty()) {
         return result;
     }
 
-    auto zones = meshBuilder->findZoneIntersectingRect(visibleOriginalRect);
-    if (zones.empty()) {
+    std::vector<size_t> visibleZoneIndices = {};
+    meshBuilder->findVisibleZoneIndices(visibleOriginalRect, visibleZoneIndices);
+    if (visibleZoneIndices.empty()) {
+        return result;
+    }
+
+    const auto &zoneMeshInfos = meshBuilder->getZoneMeshInfos();
+
+    struct VisibleZoneRef {
+        const ZoneMeshInfo *zone = {nullptr};
+        const ZoneSeatEntry *entry = {nullptr};
+    };
+
+    std::vector<VisibleZoneRef> matchedZones = {};
+    matchedZones.reserve(visibleZoneIndices.size());
+    size_t estimatedSeatCount = 0;
+    for (size_t zoneIndex : visibleZoneIndices) {
+        const auto &zone = zoneMeshInfos[zoneIndex];
+        if (!zone) {
+            continue;
+        }
+        auto iter = _zoneSeatEntries.find(zone->zoneId);
+        if (iter == _zoneSeatEntries.end() || iter->second.seats.empty()) {
+            continue;
+        }
+        matchedZones.push_back(VisibleZoneRef{zone.get(), &iter->second});
+        estimatedSeatCount += iter->second.seats.size();
+    }
+
+    if (matchedZones.empty()) {
         return result;
     }
 
     std::vector<SeatInstanceData> instances = {};
+    instances.reserve(estimatedSeatCount);
+
+    const float visLeft = visibleOriginalRect.left;
+    const float visTop = visibleOriginalRect.top;
+    const float visRight = visibleOriginalRect.right;
+    const float visBottom = visibleOriginalRect.bottom;
+    const bool hasSelectedSeats = !_selectedSeatIds.empty();
+    const bool validSeatSize = seatSize > 0.0f;
+    static constexpr double kDegToRad = M_PI / 180.0;
+
+    bool hasCachedKey = false;
+    SeatRenderStyleKey cachedStyleKey = {};
+    int32_t cachedUvIndex = -1;
+
     size_t renderedZoneCount = 0;
-    for (const auto &zone : zones) {
-        if (!zone) {
-            continue;
-        }
-
-        auto iter = _seatDataMap.find(zone->zoneId);
-        if (iter == _seatDataMap.end()) {
-            continue;
-        }
-
-        auto stateIter = _seatStateByZone.find(zone->zoneId);
-        if (stateIter == _seatStateByZone.end()) {
-            continue;
-        }
-
-        const auto &seats = iter->second;
-        const auto &statuses = stateIter->second.statuses;
-        auto partial = !visibleOriginalRect.contains(zone->fillBounds);
+    for (const auto &matched : matchedZones) {
+        const auto &seats = matched.entry->seats;
+        const auto &statuses = matched.entry->statuses;
+        const auto &selectedFlags = matched.entry->selected;
+        const bool partial = !visibleOriginalRect.contains(matched.zone->fillBounds);
         const size_t instanceCountBefore = instances.size();
+
+        if (partial && !validSeatSize) {
+            continue;
+        }
+
         for (size_t index = 0; index < seats.size(); ++index) {
             const auto &seat = seats[index];
-            if (partial && !tgfx::Rect::Intersects(visibleOriginalRect, tgfx::Rect::MakeXYWH(seat.x, seat.y, seatSize, seatSize))) {
+            if (partial && !(seat.x < visRight && visLeft < seat.x + seatSize && seat.y < visBottom && visTop < seat.y + seatSize)) {
                 continue;
             }
 
-            uint32_t status = index < statuses.size() ? statuses[index] : 0;
-            bool selected = _selectedSeatIds.find(seat.seatId) != _selectedSeatIds.end();
-            SeatRenderStyleKey styleKey{seat.pricecodeIndex, status, selected};
+            const uint32_t status = index < statuses.size() ? statuses[index] : 0;
+            const bool selected = hasSelectedSeats && index < selectedFlags.size() && selectedFlags[index] != 0;
+            const SeatRenderStyleKey styleKey{seat.pricecodeIndex, status, selected};
 
-            auto uvIter = _uvIndexByStyleKey.find(styleKey);
-            if (uvIter == _uvIndexByStyleKey.end() || uvIter->second < 0) {
+            int32_t uvIndex = -1;
+            if (hasCachedKey && styleKey == cachedStyleKey) {
+                uvIndex = cachedUvIndex;
+            } else {
+                auto uvIter = _uvIndexByStyleKey.find(styleKey);
+                uvIndex = (uvIter != _uvIndexByStyleKey.end()) ? uvIter->second : -1;
+                cachedStyleKey = styleKey;
+                cachedUvIndex = uvIndex;
+                hasCachedKey = true;
+            }
+
+            if (uvIndex < 0) {
                 continue;
             }
 
-            float rotationRad = seat.rotation * (M_PI / 180.0f);
-            instances.emplace_back(seat.x, seat.y, uvIter->second, rotationRad);
+            const float rotationRad = static_cast<float>(seat.rotation * kDegToRad);
+            instances.emplace_back(seat.x, seat.y, uvIndex, rotationRad);
         }
 
         if (instances.size() > instanceCountBefore) {
@@ -324,23 +393,38 @@ SeatDataManager::CollectResult SeatDataManager::collectVisibleSeatInstances(
 }
 
 const std::vector<kk::SeatData> *SeatDataManager::getSeatDataForZone(const std::string &zoneId) const {
-    auto iter = _seatDataMap.find(zoneId);
-    if (iter == _seatDataMap.end()) {
+    auto iter = _zoneSeatEntries.find(zoneId);
+    if (iter == _zoneSeatEntries.end()) {
         return nullptr;
     }
-    return &iter->second;
+    return &iter->second.seats;
 }
 
 size_t SeatDataManager::getZoneCount() const {
-    return _seatDataMap.size();
+    return _zoneSeatEntries.size();
 }
 
 size_t SeatDataManager::getTotalSeatCount() const {
-    size_t count = 0;
-    for (const auto &entry : _seatDataMap) {
-        count += entry.second.size();
+    return _totalSeatCount;
+}
+
+uint64_t SeatDataManager::getDataVersion() const {
+    return _dataVersion;
+}
+
+void SeatDataManager::setSeatSelectedFlag(const std::string &seatId, bool selected) {
+    auto locationIter = _seatIndexById.find(seatId);
+    if (locationIter == _seatIndexById.end()) {
+        return;
     }
-    return count;
+    auto zoneIter = _zoneSeatEntries.find(locationIter->second.zoneId);
+    if (zoneIter == _zoneSeatEntries.end()) {
+        return;
+    }
+    auto &selectedFlags = zoneIter->second.selected;
+    if (locationIter->second.index < selectedFlags.size()) {
+        selectedFlags[locationIter->second.index] = selected ? 1 : 0;
+    }
 }
 
 };  // namespace kk::renderer

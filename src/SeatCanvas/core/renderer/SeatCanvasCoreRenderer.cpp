@@ -88,6 +88,7 @@ SeatCanvasCoreRenderer::SeatCanvasCoreRenderer(
         _seatDataManager->rebuildStyleKeyLookup();
     });
 
+    _customSeatPass->setSeatSize(_seatSize);
     _viewportController = std::make_unique<ViewportController>(
         _zoomPanController.get(),
         _state.get(),
@@ -569,7 +570,6 @@ bool SeatCanvasCoreRenderer::executeCustomRenderPass(tgfx::Context *context, con
     if (shouldAutoDrawSeat() && _customSeatPass->hasData()) {
         auto atlasTexture = _seatAtlasManager->getAtlasTexture();
         _customSeatPass->setAtlasTexture(atlasTexture);
-        _customSeatPass->setSeatSize(_seatSize);
         result &= _customSeatPass->onDraw(encoder.get(), state);
     }
 
@@ -598,7 +598,7 @@ void SeatCanvasCoreRenderer::drawDebugHUD(tgfx::Canvas *canvas) {
     char buffer[160] = {};
 
     std::vector<HudLine> lines = {};
-    lines.reserve(9);
+    lines.reserve(12);
     lines.push_back(HudLine{
         "FPS: " + std::to_string(fps),
         fps < 30 ? tgfx::Color::Red() : tgfx::Color::Green(),
@@ -645,6 +645,7 @@ void SeatCanvasCoreRenderer::drawDebugHUD(tgfx::Canvas *canvas) {
         std::shared_ptr<tgfx::TextBlob> blob = {nullptr};
         tgfx::Color color = {tgfx::Color::White()};
         float topY = 0.0f;
+        float boundsTop = 0.0f;
     };
 
     std::vector<ShapedHudLine> shapedLines = {};
@@ -662,9 +663,10 @@ void SeatCanvasCoreRenderer::drawDebugHUD(tgfx::Canvas *canvas) {
         maxTextWidth = std::max(maxTextWidth, bounds.width());
 
         ShapedHudLine shapedLine = {};
-        shapedLine.blob = blob;
+        shapedLine.blob = std::move(blob);
         shapedLine.color = line.color;
         shapedLine.topY = contentTop;
+        shapedLine.boundsTop = bounds.y();
         shapedLines.push_back(std::move(shapedLine));
 
         contentTop += lineSpacing;
@@ -685,13 +687,12 @@ void SeatCanvasCoreRenderer::drawDebugHUD(tgfx::Canvas *canvas) {
 
     const float textX = originX + padding;
     tgfx::Paint textPaint = {};
-    for (auto &shapedLine : shapedLines) {
+    for (const auto &shapedLine : shapedLines) {
         if (!shapedLine.blob) {
             continue;
         }
-        auto bounds = shapedLine.blob->getTightBounds();
         textPaint.setColor(shapedLine.color);
-        canvas->drawTextBlob(shapedLine.blob, textX, shapedLine.topY - bounds.y(), textPaint);
+        canvas->drawTextBlob(shapedLine.blob, textX, shapedLine.topY - shapedLine.boundsTop, textPaint);
     }
 }
 
@@ -712,8 +713,12 @@ std::vector<std::string> SeatCanvasCoreRenderer::getZoneIdsInOriginalRect(const 
         return zoneIds;
     }
 
-    auto zones = meshBuilder->findZoneIntersectingRect(rect);
-    for (const auto &zone : zones) {
+    std::vector<size_t> visibleIndices = {};
+    meshBuilder->findVisibleZoneIndices(rect, visibleIndices);
+    const auto &zoneMeshInfos = meshBuilder->getZoneMeshInfos();
+    zoneIds.reserve(visibleIndices.size());
+    for (size_t index : visibleIndices) {
+        const auto &zone = zoneMeshInfos[index];
         if (!zone || zone->zoneId.empty()) {
             continue;
         }
@@ -797,6 +802,7 @@ void SeatCanvasCoreRenderer::updateUseBaseMapConfig(std::shared_ptr<kk::BaseMapC
         _customBaseMapPass->updateMeshBuilder(nullptr);
         _renderedSeatZoneCount = 0;
         _renderedSeatCount = 0;
+        _seatInstancesCacheValid = false;
         _customSeatPass->clearSeats();
     } else {
         setBaseMapLayer(config->baseMapSize());
@@ -811,6 +817,7 @@ void SeatCanvasCoreRenderer::updateUseBaseMapConfig(std::shared_ptr<kk::BaseMapC
 
         _renderedSeatZoneCount = 0;
         _renderedSeatCount = 0;
+        _seatInstancesCacheValid = false;
         _customSeatPass->clearSeats();
     }
 
@@ -1036,6 +1043,7 @@ void SeatCanvasCoreRenderer::prepareSeatIfNeeded() {
     auto clearSeatsAndStats = [this]() {
         _renderedSeatZoneCount = 0;
         _renderedSeatCount = 0;
+        _seatInstancesCacheValid = false;
         _customSeatPass->clearSeats();
     };
 
@@ -1081,10 +1089,25 @@ void SeatCanvasCoreRenderer::prepareSeatIfNeeded() {
      */
     visibleOriginalRect.outset(_seatSize * 2.0, _seatSize * 2.0);
 
+    const uint64_t dataVersion = _seatDataManager->getDataVersion();
+    if (_seatInstancesCacheValid &&
+        _lastSeatBaseMapConfig == baseMapConfig.get() &&
+        _lastSeatVisibleRect == visibleOriginalRect &&
+        _lastSeatCacheSize == _seatSize &&
+        _lastSeatDataVersion == dataVersion) {
+        return;
+    }
+
     auto result = _seatDataManager->collectVisibleSeatInstances(visibleOriginalRect, meshBuilder.get(), _seatSize);
     _renderedSeatZoneCount = result.zoneCount;
     _renderedSeatCount = result.instances.size();
     _customSeatPass->updateSeats(std::move(result.instances));
+
+    _lastSeatBaseMapConfig = baseMapConfig.get();
+    _lastSeatVisibleRect = visibleOriginalRect;
+    _lastSeatCacheSize = _seatSize;
+    _lastSeatDataVersion = dataVersion;
+    _seatInstancesCacheValid = true;
 }
 
 void SeatCanvasCoreRenderer::handleSeatSelectionAtLocation(const tgfx::Point &location) {
@@ -1126,6 +1149,7 @@ void SeatCanvasCoreRenderer::handleSeatSelectionAtLocation(const tgfx::Point &lo
 
         auto changed = _delegate->didTapSeat(_coreID, zoneInfo->zoneId, seatInfo.seatId);
         if (changed) {
+            _seatInstancesCacheValid = false;
             _customSeatPass->clearSeats();
             invalidateContent();
             showMinimapWithoutAnimation();
@@ -1240,6 +1264,7 @@ void SeatCanvasCoreRenderer::updateSeatZoneAlternateColors(const std::unordered_
         zone->alternateColor.reset();
     }
 
+    _customBaseMapPass->invalidateColorTexture();
     invalidateContent();
 }
 
@@ -1304,6 +1329,7 @@ void SeatCanvasCoreRenderer::applySavedMiniMapZoneAlternateColors(std::shared_pt
 
 void SeatCanvasCoreRenderer::setSeatData(const std::string &zoneId, const std::vector<kk::SeatData> &seats) {
     if (_seatDataManager->setSeatData(zoneId, seats)) {
+        _seatInstancesCacheValid = false;
         _customSeatPass->clearSeats();
         invalidateContent();
     }
@@ -1311,6 +1337,7 @@ void SeatCanvasCoreRenderer::setSeatData(const std::string &zoneId, const std::v
 
 void SeatCanvasCoreRenderer::clearSeatData() {
     if (_seatDataManager->clearSeatData()) {
+        _seatInstancesCacheValid = false;
         _customSeatPass->clearSeats();
         invalidateContent();
     }
@@ -1326,6 +1353,7 @@ uint16_t SeatCanvasCoreRenderer::pricecodeIndexForCode(const std::string &pricec
 
 void SeatCanvasCoreRenderer::updateSeatStatuses(const std::vector<kk::SeatStatusUpdate> &updates) {
     if (_seatDataManager->updateSeatStatuses(updates)) {
+        _seatInstancesCacheValid = false;
         _customSeatPass->clearSeats();
         invalidateContent();
     }
@@ -1333,6 +1361,7 @@ void SeatCanvasCoreRenderer::updateSeatStatuses(const std::vector<kk::SeatStatus
 
 void SeatCanvasCoreRenderer::updateSeatStatusesForZone(const std::string &zoneId, const uint32_t *statuses, size_t count) {
     if (_seatDataManager->updateSeatStatusesForZone(zoneId, statuses, count)) {
+        _seatInstancesCacheValid = false;
         _customSeatPass->clearSeats();
         invalidateContent();
     }
@@ -1340,12 +1369,14 @@ void SeatCanvasCoreRenderer::updateSeatStatusesForZone(const std::string &zoneId
 
 void SeatCanvasCoreRenderer::setSelectedSeatIds(const std::vector<std::string> &seatIds) {
     _seatDataManager->setSelectedSeatIds(seatIds);
+    _seatInstancesCacheValid = false;
     _customSeatPass->clearSeats();
     invalidateContent();
 }
 
 void SeatCanvasCoreRenderer::updateSelectedSeatIds(const std::vector<std::string> &added, const std::vector<std::string> &removed) {
     if (_seatDataManager->updateSelectedSeatIds(added, removed)) {
+        _seatInstancesCacheValid = false;
         _customSeatPass->clearSeats();
         invalidateContent();
     }

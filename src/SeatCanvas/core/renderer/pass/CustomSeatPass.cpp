@@ -72,6 +72,7 @@ CustomSeatPass::CustomSeatPass() {
 
     memset(&bitFields, 0, sizeof(bitFields));
     bitFields.avaiable = false;
+    bitFields.dirtyInstanceBuffer = true;
 
     position = {"inPosition", tgfx::VertexFormat::Float2};
     textureCoord = {"inTextureCoord", tgfx::VertexFormat::Float2};
@@ -81,7 +82,7 @@ CustomSeatPass::CustomSeatPass() {
 
     mvpUniform = {"uMVP", UniformFormat::Float3x3};
     seatHalfSizeUniform = {"uSeatHalfSize", UniformFormat::Float2};
-    textureCoordRectsUniform = {"uTextureCoordRects", UniformFormat::Float4, 100};
+    textureCoordRectsUniform = {"uTextureCoordRects", UniformFormat::Float4, static_cast<int>(MAX_UV_RECT_COUNT)};
     uniformData.reset(new UniformData({mvpUniform, seatHalfSizeUniform, textureCoordRectsUniform}));
 }
 
@@ -90,33 +91,41 @@ CustomSeatPass::~CustomSeatPass() {
 }
 
 void CustomSeatPass::updateUVOffset(const std::vector<float> &uvOffset) {
-    this->uvOffset = uvOffset;
+    uvRects.fill(0.0f);
+    const size_t copySize = std::min(uvOffset.size(), uvRects.size());
+    if (copySize > 0) {
+        std::copy_n(uvOffset.begin(), copySize, uvRects.begin());
+    }
 }
 
 void CustomSeatPass::updateSeats(std::vector<SeatInstanceData> &&seats) {
     this->seats = std::move(seats);
+    bitFields.dirtyInstanceBuffer = true;
 }
 
 void CustomSeatPass::clearSeats() {
+    if (this->seats.empty()) {
+        return;
+    }
     this->seats.clear();
+    bitFields.dirtyInstanceBuffer = true;
 }
 
 bool CustomSeatPass::hasData() const {
     return !seats.empty();
 }
 
-void CustomSeatPass::setDefaultColor(const tgfx::Color &color) {
-    defaultColor = color;
-}
-
 void CustomSeatPass::setAtlasTexture(std::shared_ptr<tgfx::Texture> texture) {
     if (texture == atlasTexture) {
         return;
     }
-    atlasTexture = texture;
+    atlasTexture = std::move(texture);
 }
 
 void CustomSeatPass::setSeatSize(float seatSize) {
+    if (this->seatSize == seatSize) {
+        return;
+    }
     this->seatSize = seatSize;
     this->baseQuadVBO = nullptr;
 }
@@ -210,6 +219,7 @@ void CustomSeatPass::onResetGPUResources() {
     sampler.reset();
     baseQuadVBO.reset();
     instanceBuffer.reset();
+    bitFields.dirtyInstanceBuffer = true;
 }
 
 std::string CustomSeatPass::onBuildVertexShader() const {
@@ -337,13 +347,23 @@ bool CustomSeatPass::prepareBaseQuadBuffer(tgfx::GPU *gpu) {
 }
 
 bool CustomSeatPass::updateInstanceBuffer(tgfx::GPU *gpu) {
-    auto mustBufferSize = seats.size() * sizeof(SeatInstanceData);
+    const size_t mustBufferSize = seats.size() * sizeof(SeatInstanceData);
+    bool recreated = false;
     if (!instanceBuffer || instanceBuffer->size() < mustBufferSize) {
-        instanceBuffer = gpu->createBuffer(mustBufferSize, tgfx::GPUBufferUsage::VERTEX);
+        constexpr size_t MIN_INSTANCE_CAPACITY = 256;
+        const size_t currentSize = instanceBuffer ? instanceBuffer->size() : 0;
+        const size_t grownSize = std::max(currentSize * 2, MIN_INSTANCE_CAPACITY * sizeof(SeatInstanceData));
+        const size_t allocSize = std::max(mustBufferSize, grownSize);
+        instanceBuffer = gpu->createBuffer(allocSize, tgfx::GPUBufferUsage::VERTEX);
+        recreated = true;
     }
 
     if (!instanceBuffer) {
         return false;
+    }
+
+    if (!recreated && !bitFields.dirtyInstanceBuffer) {
+        return true;
     }
 
     auto ptr = instanceBuffer->map();
@@ -352,6 +372,7 @@ bool CustomSeatPass::updateInstanceBuffer(tgfx::GPU *gpu) {
     }
     std::memcpy(ptr, seats.data(), mustBufferSize);
     instanceBuffer->unmap();
+    bitFields.dirtyInstanceBuffer = false;
     return true;
 }
 
@@ -365,13 +386,6 @@ bool CustomSeatPass::updateUBOBuffer() {
 
     float seatHalfSizeData[2] = {seatSize * 0.5f, seatSize * 0.5f};
     uniformData->setData(seatHalfSizeUniform.name(), seatHalfSizeData, sizeof(seatHalfSizeData));
-
-    auto expectedSize = textureCoordRectsUniform.count() * 4;
-    std::vector<float> uvRects(expectedSize, 0.0f);
-    auto copySize = std::min(uvOffset.size(), static_cast<size_t>(expectedSize));
-    if (copySize > 0) {
-        std::copy(uvOffset.begin(), uvOffset.begin() + copySize, uvRects.begin());
-    }
     uniformData->setArrayData(textureCoordRectsUniform.name(), uvRects.data(), textureCoordRectsUniform.count());
 
     uboBuffer->unmap();

@@ -13,6 +13,7 @@
 #include "core/renderer/pass/CustomRenderPass.hpp"
 #include "core/renderer/pass/Uniform.hpp"
 
+#include <array>
 #include <tgfx/core/Matrix.h>
 
 namespace kk::renderer {
@@ -28,7 +29,6 @@ class CustomSeatPass : public CustomRenderPass {
     void clearSeats();
 
     bool hasData() const;
-    void setDefaultColor(const tgfx::Color &color);
     void setAtlasTexture(std::shared_ptr<tgfx::Texture> texture);
     void setSeatSize(float seatSize);
 
@@ -55,13 +55,15 @@ class CustomSeatPass : public CustomRenderPass {
     bool updateUBOBuffer();
 
   private:
+    static constexpr size_t MAX_UV_RECT_COUNT = 100;
+
     struct {
         bool avaiable : 1;
+        bool dirtyInstanceBuffer : 1;
     } bitFields = {};
 
-    std::vector<float> uvOffset = {};
+    std::array<float, MAX_UV_RECT_COUNT * 4> uvRects = {};
     std::vector<SeatInstanceData> seats = {};
-    tgfx::Color defaultColor = tgfx::Color{0.3f, 0.6f, 0.9f, 1.0f};
     tgfx::Matrix mvpMatrix = {tgfx::Matrix::I()};
     float seatSize = {36.0f};
 

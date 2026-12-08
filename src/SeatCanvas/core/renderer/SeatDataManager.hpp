@@ -76,6 +76,7 @@ class SeatDataManager {
 
     size_t getZoneCount() const;
     size_t getTotalSeatCount() const;
+    uint64_t getDataVersion() const;
 
   private:
     struct SeatLocation {
@@ -83,20 +84,25 @@ class SeatDataManager {
         size_t index = 0;
     };
 
-    struct ZoneSeatRuntimeState {
+    struct ZoneSeatEntry {
+        std::vector<kk::SeatData> seats = {};
         std::vector<uint32_t> statuses = {};
+        std::vector<uint8_t> selected = {};
     };
 
-    SeatStyleAtlasManager *_atlasManager;  // 非拥有指针
+    void setSeatSelectedFlag(const std::string &seatId, bool selected);
 
-    std::unordered_map<std::string, std::vector<kk::SeatData>> _seatDataMap = {};
-    std::unordered_map<std::string, ZoneSeatRuntimeState> _seatStateByZone = {};
+    SeatStyleAtlasManager *_atlasManager = {nullptr};  // 非拥有指针
+
+    std::unordered_map<std::string, ZoneSeatEntry> _zoneSeatEntries = {};
     std::unordered_map<std::string, SeatLocation> _seatIndexById = {};
     std::unordered_set<std::string> _selectedSeatIds = {};
     std::vector<std::string> _pricecodes = {};
     std::unordered_map<std::string, uint16_t> _pricecodeToIndex = {};
     std::unordered_map<SeatRenderStyleKey, int32_t, SeatRenderStyleKeyHash> _uvIndexByStyleKey = {};
     std::unordered_map<std::string, std::shared_ptr<SeatStyleConfig>> _registeredStyleIdToConfig = {};
+    size_t _totalSeatCount = 0;
+    uint64_t _dataVersion = 0;
 };
 
 };  // namespace kk::renderer
