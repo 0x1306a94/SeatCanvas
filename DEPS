@@ -7,7 +7,7 @@
     "common": [
       {
         "url": "${GITHUB_BASE_URL}/libpag/tgfx.git",
-        "commit": "622f021ebbc49f92f5631fbddbb5339d22bac543",
+        "commit": "3d56f5b75cdc11048525bc383f3886915b1b2559",
         "dir": "third_party/tgfx"
       },
       {

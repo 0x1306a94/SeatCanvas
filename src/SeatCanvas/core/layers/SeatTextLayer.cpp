@@ -102,13 +102,13 @@ void SeatTextLayer::onUpdateContent(tgfx::LayerRecorder *recorder) {
     auto tx = getAlignmentFactor() * bounds.width();
 
     tgfx::LayerPaint paint{_textColor};
-    recorder->addTextBlob(_textBlob, paint, tx, 0);
+    recorder->addTextBlob(_textBlob, &paint, tx, 0);
 
     if (_stroke.width > 0.0f && _strokeColor) {
         tgfx::LayerPaint paint{_strokeColor.value()};
         paint.style = tgfx::PaintStyle::Stroke;
         paint.stroke = _stroke;
-        recorder->addTextBlob(_textBlob, paint, tx, 0);
+        recorder->addTextBlob(_textBlob, &paint, tx, 0);
     }
 }
 

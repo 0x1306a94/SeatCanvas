@@ -227,7 +227,7 @@ std::vector<tgfx::VertexBufferLayout> CustomSeatPass::vertexBufferLayouts() cons
 }
 
 std::vector<tgfx::BindingEntry> CustomSeatPass::uniformBlocks() const {
-    return {{"VertexUniformBlock", 0}};
+    return {{"VertexUniformBlock", 0,tgfx::ShaderVisibility::Vertex}};
 }
 
 std::vector<tgfx::BindingEntry> CustomSeatPass::textureSamplers() const {

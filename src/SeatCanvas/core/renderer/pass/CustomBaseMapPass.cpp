@@ -227,7 +227,7 @@ std::vector<tgfx::VertexBufferLayout> CustomBaseMapPass::vertexBufferLayouts() c
 }
 
 std::vector<tgfx::BindingEntry> CustomBaseMapPass::uniformBlocks() const {
-    return {{"VertexUniformBlock", 0}};
+    return {{"VertexUniformBlock", 0, tgfx::ShaderVisibility::Vertex}};
 }
 
 std::vector<tgfx::BindingEntry> CustomBaseMapPass::textureSamplers() const {

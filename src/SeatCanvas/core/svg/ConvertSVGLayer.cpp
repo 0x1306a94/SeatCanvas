@@ -137,7 +137,7 @@ static void collectTextRuns(tgfx::SVGTextContainer *container,
     auto dx = resolveTextLengths(lengthContext, container->getDx(), tgfx::SVGLengthContext::LengthType::Horizontal, fontSize);
     auto dy = resolveTextLengths(lengthContext, container->getDy(), tgfx::SVGLengthContext::LengthType::Vertical, fontSize);
 
-    const auto &children = container->getTextChildren();
+    const auto &children = container->getChildren();
     for (size_t i = 0; i < children.size(); i++) {
         const auto &child = children[i];
         float runX = offsetX + (i < x.size() ? x[i] : 0.0f) + (i < dx.size() ? dx[i] : 0.0f);
